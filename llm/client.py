@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
@@ -19,6 +20,13 @@ from core.cache import get_cached_json, make_cache_key, set_cached_json
 
 
 _PROVIDER_COOLDOWN: dict[str, float] = {}
+log = logging.getLogger("signalmind.llm")
+_KEY_STATUS_LOGGED = False
+_SECRET_RE = re.compile(r"(gsk_|AIza|nvapi-|Bearer\s+)[A-Za-z0-9_\-\.]{4,}")
+
+
+def _redact(text: str) -> str:
+    return _SECRET_RE.sub(lambda m: m.group(1) + "***", text)
 
 
 def _get_secret(name: str) -> str:
@@ -38,6 +46,16 @@ def _get_secret(name: str) -> str:
 
 
 def has_any_llm_key() -> bool:
+    global _KEY_STATUS_LOGGED
+    if not _KEY_STATUS_LOGGED:  # once per process: which key NAMES are visible (never the values)
+        _KEY_STATUS_LOGGED = True
+        status = {n: bool(_get_secret(n)) for n in ("GROQ_API_KEY", "GEMINI_API_KEY", "NVIDIA_API_KEY")}
+        try:
+            import streamlit as st
+            names = sorted(st.secrets.keys())
+        except Exception as exc:
+            names = [f"<st.secrets unreadable: {type(exc).__name__}>"]
+        log.warning("LLM key check: %s | top-level secret names: %s", status, names)
     return bool(
         _get_secret("GROQ_API_KEY")
         or _get_secret("GEMINI_API_KEY")
@@ -274,6 +292,7 @@ def call_llm_json(
                 )
             except Exception as exc:
                 err_msg = str(exc)
+                log.warning("LLM %s %s failed: %s: %s", prov_name, model_id, type(exc).__name__, _redact(err_msg)[:300])
                 errors.append(f"{prov_name}({model_id})#{attempt + 1}: {err_msg}")
                 if any(tok in err_msg for tok in ("429", "rate_limit", "RESOURCE_EXHAUSTED")):
                     # Cooldown rate-limited model briefly so concurrent calls route straight to healthy providers
